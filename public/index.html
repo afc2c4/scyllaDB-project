@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ScyllaDB IoT Dashboard</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 0; padding: 20px; background: #f0f2f5; }
+        .container { max-width: 1000px; margin: 0 auto; background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
+        h1 { color: #582C83; } /* Cor do ScyllaDB (aprox) */
+        .controls { display: flex; gap: 10px; margin-bottom: 20px; padding: 15px; background: #eee; border-radius: 5px; }
+        button { padding: 10px 20px; border: none; border-radius: 4px; cursor: pointer; font-weight: bold; transition: 0.3s; }
+        button.primary { background: #582C83; color: white; }
+        button.danger { background: #dc3545; color: white; }
+        button:hover { opacity: 0.9; }
+        input { padding: 10px; border: 1px solid #ddd; border-radius: 4px; }
+        .status { margin-top: 10px; padding: 10px; border-radius: 4px; }
+        .success { background: #d4edda; color: #155724; }
+        .error { background: #f8d7da; color: #721c24; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>🦕 ScyllaDB IoT Dashboard</h1>
+    
+    <div class="controls">
+        <button onclick="setupDatabase()" class="primary">🛠️ Configurar Banco (Schema)</button>
+    </div>
+
+    <div class="controls">
+        <input type="text" id="sensorId" value="sensor-001" placeholder="ID do Sensor">
+        <button onclick="startIngest()" class="primary">▶ Iniciar Ingestão</button>
+        <button onclick="stopIngest()" class="danger">⏹ Parar Ingestão</button>
+    </div>
+
+    <div id="statusMessage"></div>
+
+    <canvas id="tempChart" width="800" height="400"></canvas>
+</div>
+
+<script>
+    let chart;
+    let pollInterval;
+
+    async function apiCall(endpoint, method = 'POST', body = null) {
+        const options = { method, headers: { 'Content-Type': 'application/json' } };
+        if (body) options.body = JSON.stringify(body);
+        
+        try {
+            const req = await fetch('/api' + endpoint, options);
+            const res = await req.json();
+            if (!req.ok) throw new Error(res.error || 'Erro desconhecido');
+            showMessage(res.message || 'Sucesso!', 'success');
+            return res;
+        } catch (e) {
+            showMessage(e.message, 'error');
+            return null;
+        }
+    }
+
+    function showMessage(msg, type) {
+        const el = document.getElementById('statusMessage');
+        el.className = 'status ' + type;
+        el.innerText = msg;
+        setTimeout(() => el.innerText = '', 5000);
+    }
+
+    async function setupDatabase() {
+        await apiCall('/setup');
+    }
+
+    async function startIngest() {
+        const sensorId = document.getElementById('sensorId').value;
+        const res = await apiCall('/ingest/start', 'POST', { sensorId, interval: 200 });
+        if (res) {
+            startPolling(sensorId);
+        }
+    }
+
+    async function stopIngest() {
+        const sensorId = document.getElementById('sensorId').value;
+        await apiCall('/ingest/stop', 'POST', { sensorId });
+        stopPolling();
+    }
+
+    function startPolling(sensorId) {
+        if (pollInterval) clearInterval(pollInterval);
+        updateChart(sensorId); // first call
+        pollInterval = setInterval(() => updateChart(sensorId), 1000);
+    }
+
+    function stopPolling() {
+        if (pollInterval) clearInterval(pollInterval);
+    }
+
+    async function updateChart(sensorId) {
+        try {
+            const req = await fetch(`/api/readings/${sensorId}`);
+            const data = await req.json();
+            
+            // Scylla/Cassandra driver retorna TimeUuid ou Date objects que viram strings no JSON
+            // Precisamos parsear
+            
+            const labels = data.map(d => new Date(d.time).toLocaleTimeString());
+            const temps = data.map(d => d.temperature);
+
+            // Reverte porque o banco manda DESC (mais recente primeiro), mas o gráfico desenha da esquerda pra direita
+            labels.reverse();
+            temps.reverse();
+
+            if (chart) {
+                chart.data.labels = labels;
+                chart.data.datasets[0].data = temps;
+                chart.update('none'); // animação suave
+            } else {
+                const ctx = document.getElementById('tempChart').getContext('2d');
+                chart = new Chart(ctx, {
+                    type: 'line',
+                    data: {
+                        labels: labels,
+                        datasets: [{
+                            label: `Temperatura (°C) - ${sensorId}`,
+                            data: temps,
+                            borderColor: '#582C83',
+                            tension: 0.1,
+                            fill: false
+                        }]
+                    },
+                    options: {
+                        animation: false,
+                        responsive: true,
+                        scales: {
+                            y: { beginAtZero: false, suggestedMin: 15, suggestedMax: 35 }
+                        }
+                    }
+                });
+            }
+        } catch (e) {
+            console.error("Erro no polling", e);
+        }
+    }
+</script>
+
+</body>
+</html>
